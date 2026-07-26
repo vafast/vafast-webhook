@@ -237,7 +237,7 @@ describe('@vafast/webhook', () => {
       ])
 
       expect(storage.subscriptions[0].secret).toBe('my-secret')
-      expect(storage.subscriptions[0]['customField']).toBe('custom-value')
+      expect(Reflect.get(storage.subscriptions[0], 'customField')).toBe('custom-value')
     })
   })
 
