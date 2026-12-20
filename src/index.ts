@@ -4,10 +4,11 @@
  * Automatically trigger webhooks based on route configuration.
  * Uses vafast RouteRegistry to query event configurations.
  */
-import { defineMiddleware } from 'vafast'
+import { defineMiddleware, getRouteRegistry } from 'vafast'
 import type { RouteMeta } from 'vafast'
-import { getRoute, filterRoutes } from 'vafast'
-import * as crypto from 'crypto'
+import { hmac } from '@noble/hashes/hmac.js'
+import { sha256 } from '@noble/hashes/sha2.js'
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js'
 import {
   createHttpDispatcher,
   type WebhookDispatcher,
@@ -222,6 +223,8 @@ export interface RetryConfig {
  * Webhook middleware configuration
  */
 export interface WebhookMiddlewareConfig {
+  /** Register background delivery with the current Worker's execution context. */
+  waitUntil?: (task: Promise<void>, req: Request) => void
   /** Storage adapter for subscriptions and logs */
   storage: WebhookStorage
   /** Dispatcher adapter for delivery (optional, uses local fetch when omitted) */
@@ -295,7 +298,7 @@ const DEFAULT_LOGGER: WebhookLogger = {
  */
 function generateEventId(): string {
   const timestamp = Date.now().toString(36)
-  const random = crypto.randomBytes(8).toString('hex')
+  const random = bytesToHex(crypto.getRandomValues(new Uint8Array(8)))
   return `evt_${timestamp}_${random}`
 }
 
@@ -303,6 +306,7 @@ function generateEventId(): string {
  * Get client IP from request
  */
 function getClientIp(req: Request): string {
+  if ('ip' in req && typeof req.ip === 'string') return req.ip || 'unknown'
   return (
     req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
     req.headers.get('x-real-ip') ||
@@ -314,7 +318,7 @@ function getClientIp(req: Request): string {
  * Generate HMAC-SHA256 signature
  */
 function generateSignature(payload: string, secret: string): string {
-  return crypto.createHmac('sha256', secret).update(payload).digest('hex')
+  return bytesToHex(hmac(sha256, utf8ToBytes(secret), utf8ToBytes(payload)))
 }
 
 /**
@@ -359,9 +363,13 @@ function normalizeConfig(config: WebhookConfig): WebhookConfigOptions {
 function getWebhookEventConfig(
   method: string,
   path: string,
-  pathPrefix = ''
+  pathPrefix = '',
+  request?: Request
 ): WebhookEventConfig | undefined {
-  const route = getRoute<{ webhook?: WebhookConfig }>(method, path)
+  const registry = getRouteRegistry<{ webhook?: WebhookConfig }>(request)
+  const route = request && registry.resolve
+    ? registry.resolve(method, path)
+    : registry.get(method, path)
   if (!route?.webhook) return undefined
 
   const webhookConfig = normalizeConfig(route.webhook)
@@ -385,8 +393,8 @@ function getWebhookEventConfig(
  * Get all webhook events from routes
  * @param pathPrefix Optional prefix to strip when generating eventKey
  */
-function getAllWebhookEvents(pathPrefix = ''): WebhookEventDefinition[] {
-  const webhookRoutes = filterRoutes('webhook') as (RouteMeta & { webhook: WebhookConfig; parent?: { path: string; name?: string; description?: string } })[]
+function getAllWebhookEvents(pathPrefix = '', request?: Request): WebhookEventDefinition[] {
+  const webhookRoutes = getRouteRegistry(request).filter('webhook') as (RouteMeta & { webhook: WebhookConfig; parent?: { path: string; name?: string; description?: string } })[]
 
   return webhookRoutes.map((route) => {
     const webhookConfig = normalizeConfig(route.webhook)
@@ -418,8 +426,8 @@ export interface WebhookCategoryDefinition {
  * Get all webhook event categories with names
  * @param pathPrefix Optional prefix to strip when generating eventKey
  */
-function getWebhookCategories(pathPrefix = ''): WebhookCategoryDefinition[] {
-  const events = getAllWebhookEvents(pathPrefix)
+function getWebhookCategories(pathPrefix = '', request?: Request): WebhookCategoryDefinition[] {
+  const events = getAllWebhookEvents(pathPrefix, request)
 
   // 按分类聚合，取第一个事件的 categoryName
   const categoryMap = new Map<string, string | undefined>()
@@ -439,8 +447,8 @@ function getWebhookCategories(pathPrefix = ''): WebhookCategoryDefinition[] {
  * @param category Category name
  * @param pathPrefix Optional prefix to strip when generating eventKey
  */
-function getWebhookEventsByCategory(category: string, pathPrefix = ''): WebhookEventDefinition[] {
-  return getAllWebhookEvents(pathPrefix).filter((e) => e.category === category)
+function getWebhookEventsByCategory(category: string, pathPrefix = '', request?: Request): WebhookEventDefinition[] {
+  return getAllWebhookEvents(pathPrefix, request).filter((e) => e.category === category)
 }
 
 /**
@@ -822,7 +830,7 @@ export function webhook(config: WebhookMiddlewareConfig) {
     const path = url.pathname
 
     // Get event config from route registry (pathPrefix used for eventKey generation)
-    const eventConfig = getWebhookEventConfig(req.method, path, pathPrefix)
+    const eventConfig = getWebhookEventConfig(req.method, path, pathPrefix, req)
     if (!eventConfig) return response
 
     try {
@@ -842,12 +850,10 @@ export function webhook(config: WebhookMiddlewareConfig) {
       // Process payload
       const payload = processFields(rawData, eventConfig.config, req, sensitiveFields)
 
-      // Dispatch asynchronously (don't block response)
-      setImmediate(() => {
-        dispatchEvent(appId, eventConfig.eventKey, payload, dispatchOptions).catch((err) => {
-          logger.error('Async dispatch failed', { error: err })
-        })
-      })
+      const dispatch = () => dispatchEvent(appId, eventConfig.eventKey, payload, dispatchOptions)
+      if (config.waitUntil) config.waitUntil(dispatch(), req)
+      else if (typeof setImmediate === 'function') setImmediate(dispatch)
+      else await dispatch()
     } catch {
       // Parse error doesn't affect response
     }
@@ -880,6 +886,7 @@ export function dispatchWebhook(
     eventKey: string
     data: Record<string, unknown>
     req: Request
+    waitUntil?: WebhookMiddlewareConfig["waitUntil"]
     timeout?: number
     retry?: RetryConfig
     concurrency?: number
@@ -897,11 +904,10 @@ export function dispatchWebhook(
 
   const dispatchOptions: DispatchOptions = { storage, dispatcher, logger, timeout, retry, concurrency }
 
-  setImmediate(() => {
-    dispatchEvent(appId, eventKey, payload, dispatchOptions).catch((err) => {
-      logger.error('Manual dispatch failed', { error: err })
-    })
-  })
+  const dispatch = () => dispatchEvent(appId, eventKey, payload, dispatchOptions)
+  if (options.waitUntil) options.waitUntil(dispatch(), req)
+  else if (typeof setImmediate === 'function') setImmediate(dispatch)
+  else void dispatch()
 }
 
 // ============================================

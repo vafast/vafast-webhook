@@ -21,10 +21,9 @@ import {
 const mockFetch = vi.fn()
 vi.stubGlobal('fetch', mockFetch)
 
-// Mock vafast filterRoutes for event query tests
+const filterRoutes = vi.fn()
 vi.mock('vafast', () => ({
-  getRoute: vi.fn(),
-  filterRoutes: vi.fn(),
+  getRouteRegistry: () => ({ filter: filterRoutes }),
 }))
 
 // Mock logger
@@ -161,6 +160,15 @@ describe('@vafast/webhook', () => {
   })
 
   describe('getClientIp', () => {
+    it('respects the adapter even if the header disagrees', () => {
+      const req = Object.assign(new Request('https://local.test', {
+        headers: { 'x-forwarded-for': '192.0.2.3' },
+      }), { ip: '127.0.0.1' })
+      expect(getClientIp(req)).toBe('127.0.0.1')
+      req.ip = ''
+      expect(getClientIp(req)).toBe('unknown')
+    })
+
     it('should extract IP from x-forwarded-for header', () => {
       const req = new Request('http://localhost', {
         headers: { 'x-forwarded-for': '192.168.1.1, 10.0.0.1' },
@@ -490,9 +498,8 @@ describe('@vafast/webhook', () => {
       },
     ]
 
-    beforeEach(async () => {
-      const vafast = await import('vafast')
-      vi.mocked(vafast.filterRoutes).mockReturnValue(mockRoutes as any)
+    beforeEach(() => {
+      filterRoutes.mockReturnValue(mockRoutes)
     })
 
     describe('getAllWebhookEvents', () => {

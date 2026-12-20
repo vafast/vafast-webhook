@@ -194,3 +194,9 @@ dispatchWebhook(storage, logger, {
 ## License
 
 MIT
+
+## Web 运行时
+
+先升级到支持按请求解析路由的 Vafast 核心。用 `getAllWebhookEvents('', req)` 读取当前应用的事件目录。动态路由建议显式指定 eventKey。客户端地址优先取适配器的 `req.ip`。同步签名使用 `@noble/hashes` 计算 HMAC-SHA256，输出十六进制，依赖要求 Node 20.19 或更高版本。
+
+Workers 可给 `webhook` 和 `dispatchWebhook` 传入 `waitUntil: task => ctx.waitUntil(task)`。配置应绑定当前请求的 ctx，也可以用第二个参数 req 选择对应的执行上下文。没有 waitUntil 时，Node 和 Bun 保留异步调度。缺少 setImmediate 的平台会在中间件返回前等待投递，手动调用仍返回 void，需提供 waitUntil 来保证后台任务的生命周期。
