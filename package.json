@@ -1,6 +1,6 @@
 {
   "name": "@vafast/webhook",
-  "version": "0.1.9",
+  "version": "0.2.0",
   "description": "Webhook dispatch middleware for Vafast framework - automatically trigger webhooks based on route configuration",
   "type": "module",
   "author": {
@@ -9,7 +9,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/vafast/vafast-webhook"
+    "url": "git+https://github.com/vafast/vafast-webhook.git"
   },
   "main": "./dist/index.mjs",
   "module": "./dist/index.mjs",
@@ -34,8 +34,9 @@
     "build": "tsdown",
     "dev": "npx tsx watch example/index.ts",
     "test": "npx vitest run",
-    "release": "npm run build && npm run test && npx bumpp && npm publish --access=public",
-    "prepublishOnly": "npm run build"
+    "release": "node .github/release.mjs tag",
+    "test:bun": "bun --bun vitest run",
+    "type-check": "tsc --noEmit"
   },
   "license": "MIT",
   "files": [
@@ -47,9 +48,13 @@
     "@types/node": "^22.0.0",
     "tsdown": "^0.19.0-beta.4",
     "typescript": "^5.4.5",
-    "vitest": "^4.0.16"
+    "vitest": "^4.0.16",
+    "vafast": "0.9.0"
   },
   "peerDependencies": {
     "vafast": "<2.0.0"
+  },
+  "dependencies": {
+    "@noble/hashes": "^2.5.1"
   }
 }
